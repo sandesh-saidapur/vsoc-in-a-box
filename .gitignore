@@ -1,0 +1,10 @@
+.venv/
+__pycache__/
+*.pyc
+mlruns/
+mlartifacts/
+data/raw/
+data/processed/
+*.onnx
+.pytest_cache/
+mlflow.db

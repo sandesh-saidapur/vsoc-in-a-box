@@ -1,0 +1,22 @@
+[project]
+name = "vsoc-in-a-box"
+version = "0.1.0"
+description = "Mini Vehicle Security Operations Centre: CAN-bus intrusion detection and fleet correlation"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "numpy>=1.26",
+    "pandas>=2.2",
+    "scikit-learn>=1.5",
+    "xgboost>=2.1",
+    "mlflow>=2.16",
+]
+
+[dependency-groups]
+dev = ["pytest>=8.3"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+
+[tool.setuptools]
+packages = ["ids_model"]
