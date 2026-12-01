@@ -9,6 +9,9 @@ dependencies = [
     "scikit-learn>=1.5",
     "xgboost>=2.1",
     "mlflow>=2.16",
+    "torch>=2.15.0",
+    "onnx>=1.23.2",
+    "onnxruntime>=1.32.0",
 ]
 
 [dependency-groups]

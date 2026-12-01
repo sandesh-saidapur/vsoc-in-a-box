@@ -20,6 +20,7 @@ from sklearn.metrics import f1_score, precision_score, recall_score
 from xgboost import XGBClassifier
 
 from ids_model.features import (
+    ATTACK_FILES,
     WINDOW_SIZE,
     WINDOW_STEP,
     add_message_features,
@@ -28,12 +29,6 @@ from ids_model.features import (
     time_split,
 )
 
-ATTACK_FILES = {
-    "DoS": "DoS_attack_dataset.csv",
-    "Fuzzy": "Fuzzy_attack_dataset.csv",
-    "gear_spoofing": "gear_dataset.csv",
-    "RPM_spoofing": "RPM_dataset.csv",
-}
 
 
 def train_one(csv_path: Path, attack_name: str, seed: int = 42) -> dict[str, float]:

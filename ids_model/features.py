@@ -22,6 +22,13 @@ N_BYTES = 8
 WINDOW_SIZE = 32
 WINDOW_STEP = 8
 
+ATTACK_FILES = {
+    "DoS": "DoS_attack_dataset.csv",
+    "Fuzzy": "Fuzzy_attack_dataset.csv",
+    "gear_spoofing": "gear_dataset.csv",
+    "RPM_spoofing": "RPM_dataset.csv",
+}
+
 BYTE_COLS = [f"d{i}" for i in range(N_BYTES)]
 MSG_FEATURES = ["can_id", "dlc", *BYTE_COLS, "dt_global", "dt_same_id"]
 
@@ -116,3 +123,54 @@ def time_split(
     No shuffling, so the test set is strictly later in time (no leakage)."""
     cut = int(len(X) * train_frac)
     return X[:cut], X[cut:], y[:cut], y[cut:], t[:cut], t[cut:]
+
+
+# ---------------------------------------------------------------------------
+# Week 2: sequence features for the 1D-CNN.
+#
+# These formulas are deliberately fixed (no fitted scaler) so the C++ runtime in
+# ids_runtime_cpp/ can reproduce them exactly from a raw CAN log. Any change here
+# must be mirrored in ids_runtime_cpp/src/can_features.cpp and re-checked with the
+# parity test.
+# ---------------------------------------------------------------------------
+
+SEQ_WINDOW = 32          # messages per window (CNN input length)
+SEQ_STEP = 8             # stride between windows, both in training and in the runtime
+N_SEQ_FEATURES = 12      # can_id, dlc, d0..d7, dt_global_ms, dt_same_id_ms
+MAX_CAN_ID = 2047.0      # 11-bit standard identifiers
+
+
+def sequence_features(df: pd.DataFrame) -> np.ndarray:
+    """Per-message feature matrix (n_msgs, N_SEQ_FEATURES), float32.
+
+    Requires add_message_features(df) to have been applied.
+    """
+    out = np.empty((len(df), N_SEQ_FEATURES), dtype=np.float32)
+    out[:, 0] = df["can_id"].to_numpy() / MAX_CAN_ID
+    out[:, 1] = df["dlc"].to_numpy() / 8.0
+    out[:, 2:10] = df[BYTE_COLS].to_numpy() / 255.0
+    out[:, 10] = np.log1p(df["dt_global"].to_numpy() * 1000.0) / 10.0
+    out[:, 11] = np.log1p(df["dt_same_id"].to_numpy() * 1000.0) / 10.0
+    return out
+
+
+def make_sequences(
+    df: pd.DataFrame, window: int = SEQ_WINDOW, step: int = SEQ_STEP
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Windows for the CNN: X (n, window, N_SEQ_FEATURES) float32, y (n,), end times (n,).
+
+    Window k covers messages [k*step, k*step + window). The runtime emits a window
+    after message index i whenever i + 1 >= window and (i + 1 - window) % step == 0,
+    which matches this layout.
+    """
+    if len(df) < window:
+        raise ValueError(f"need at least {window} messages, got {len(df)}")
+    feats = sequence_features(df)
+    labels = df["label"].to_numpy(dtype=np.int64)
+    times = df["timestamp"].to_numpy(dtype=np.float64)
+
+    starts = np.arange(0, len(df) - window + 1, step)
+    idx = starts[:, None] + np.arange(window)[None, :]
+    X = feats[idx]
+    y = labels[idx].max(axis=1).astype(np.int64)
+    return X, y, times[idx[:, -1]]

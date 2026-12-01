@@ -8,3 +8,6 @@ data/processed/
 *.onnx
 .pytest_cache/
 mlflow.db
+models/
+ids_runtime_cpp/build/
+data/synth/
