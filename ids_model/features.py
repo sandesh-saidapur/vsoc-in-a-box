@@ -23,8 +23,8 @@ WINDOW_SIZE = 32
 WINDOW_STEP = 8
 
 ATTACK_FILES = {
-    "DoS": "DoS_attack_dataset.csv",
-    "Fuzzy": "Fuzzy_attack_dataset.csv",
+    "DoS": "DoS_dataset.csv",
+    "Fuzzy": "Fuzzy_dataset.csv",
     "gear_spoofing": "gear_dataset.csv",
     "RPM_spoofing": "RPM_dataset.csv",
 }
@@ -36,27 +36,38 @@ MSG_FEATURES = ["can_id", "dlc", *BYTE_COLS, "dt_global", "dt_same_id"]
 def load_hcrl_csv(path: str | Path) -> pd.DataFrame:
     """Load one HCRL CSV file into a DataFrame sorted by timestamp.
 
+    Row layout (verified on the real Car-Hacking files):
+        timestamp, hex CAN ID, DLC, DLC data bytes (hex), flag ('R' normal / 'T' injected)
+    Rows have DLC data bytes, not always 8, so the flag sits at column 3 + DLC.
+    Bytes beyond DLC are zero-filled.
+
     Columns: timestamp (float s), can_id (int), dlc (int), d0..d7 (int 0-255), label (0/1).
-    Files without a trailing flag column are treated as all-normal traffic.
     """
-    raw = pd.read_csv(path, header=None, dtype=str, keep_default_na=False)
-    n_cols = raw.shape[1]
-    if n_cols < 3 + N_BYTES:
-        raise ValueError(f"{path}: expected at least {3 + N_BYTES} columns, got {n_cols}")
+    raw = pd.read_csv(
+        path,
+        header=None,
+        dtype=str,
+        keep_default_na=False,
+        names=list(range(3 + N_BYTES + 1)),
+    )
+    n = len(raw)
+    vals = raw.to_numpy(dtype=object)
+    dlc = np.array([int(x) if x else 0 for x in raw[2]], dtype=np.int64)
+    if dlc.size and (dlc.max() > N_BYTES or dlc.min() < 0):
+        raise ValueError(f"{path}: DLC outside 0..{N_BYTES}")
 
     df = pd.DataFrame(index=raw.index)
     df["timestamp"] = raw[0].astype(float)
-    df["can_id"] = raw[1].map(lambda s: int(s, 16) if s else 0)
-    df["dlc"] = raw[2].map(lambda s: int(s) if s else 0)
+    df["can_id"] = [int(x, 16) if x else 0 for x in raw[1]]
+    df["dlc"] = dlc
     for i in range(N_BYTES):
-        col = raw[3 + i]
-        df[f"d{i}"] = col.map(lambda s: int(s, 16) if s else 0)
+        # only the first DLC fields are data bytes; later columns may hold the flag
+        col = [int(x, 16) if (i < d and x) else 0 for x, d in zip(raw[3 + i], dlc)]
+        df[f"d{i}"] = col
 
-    if n_cols > 3 + N_BYTES:
-        flag = raw[n_cols - 1].str.strip().str.upper()
-        df["label"] = (flag == "T").astype(int)
-    else:
-        df["label"] = 0
+    flag_col = dlc + 3
+    flags = vals[np.arange(n), flag_col]
+    df["label"] = np.array([1 if str(f).strip().upper() == "T" else 0 for f in flags], dtype=np.int64)
 
     return df.sort_values("timestamp", kind="stable").reset_index(drop=True)
 

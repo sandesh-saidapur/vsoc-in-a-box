@@ -11,3 +11,9 @@ mlflow.db
 models/
 ids_runtime_cpp/build/
 data/synth/
+data/download/
+data/cache/
+data/*.log
+data/alerts.db
+fleet_out/
+.DS_Store

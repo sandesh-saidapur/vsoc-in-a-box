@@ -49,9 +49,9 @@ std::optional<CanMessage> parse_hcrl_line(const std::string& line) {
   const std::string body = trim(line);
   if (body.empty()) return std::nullopt;
 
+  // Layout: timestamp, hex id, dlc, dlc data bytes, flag ('R' normal / 'T' injected).
   const auto fields = split_csv(body);
-  constexpr std::size_t kMinFields = 3 + 8;  // timestamp, id, dlc, 8 bytes
-  if (fields.size() < kMinFields) return std::nullopt;
+  if (fields.size() < 4) return std::nullopt;
 
   CanMessage msg;
   const std::string ts = trim(fields[0]);
@@ -61,16 +61,17 @@ std::optional<CanMessage> parse_hcrl_line(const std::string& line) {
 
   msg.can_id = static_cast<uint32_t>(parse_hex(fields[1]));
   msg.dlc = static_cast<int>(parse_int(fields[2]));
-  for (std::size_t i = 0; i < 8; ++i) {
+  if (msg.dlc < 0 || msg.dlc > 8) return std::nullopt;
+
+  // The flag is always the last field; data bytes occupy fields[3 .. 3+dlc).
+  if (fields.size() < static_cast<std::size_t>(3 + msg.dlc + 1)) return std::nullopt;
+  for (int i = 0; i < msg.dlc; ++i) {
     msg.data[i] = static_cast<uint8_t>(parse_hex(fields[3 + i]) & 0xFF);
   }
-  // Same rule as the Python loader: a trailing flag column exists only when there are more than 11 fields.
-  if (fields.size() > kMinFields + 1) {
-    std::string flag = trim(fields.back());
-    std::transform(flag.begin(), flag.end(), flag.begin(),
-                   [](unsigned char c) { return static_cast<char>(std::toupper(c)); });
-    msg.label = (flag == "T") ? 1 : 0;
-  }
+  std::string flag = trim(fields.back());
+  std::transform(flag.begin(), flag.end(), flag.begin(),
+                 [](unsigned char c) { return static_cast<char>(std::toupper(c)); });
+  msg.label = (flag == "T") ? 1 : 0;
   return msg;
 }
 

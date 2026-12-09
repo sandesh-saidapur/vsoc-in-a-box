@@ -123,3 +123,19 @@ def test_train_one_logs_to_mlflow_and_detects_flood(synthetic_csv, tmp_path):
     # the synthetic flood is trivially separable; the detector should find it
     assert metrics["f1"] >= 0.95, metrics
     assert set(metrics) == {"precision", "recall", "f1"}
+
+
+def test_loader_handles_short_dlc_rows(tmp_path):
+    """Real HCRL files have DLC < 8 rows; the flag is then not in column 11."""
+    p = tmp_path / "short_dlc.csv"
+    p.write_text(
+        "1.0,0545,8,d8,00,00,8a,00,00,00,00,R\n"
+        "1.1,02b0,5,ff,7f,00,05,49,T\n"
+        "1.2,0316,2,aa,bb,R\n"
+    )
+    df = load_hcrl_csv(p)
+    assert list(df["dlc"]) == [8, 5, 2]
+    assert list(df["label"]) == [0, 1, 0]
+    row = df.iloc[1]
+    assert [row[f"d{i}"] for i in range(8)] == [0xFF, 0x7F, 0, 5, 0x49, 0, 0, 0]
+    assert df.iloc[2][["d0", "d1"]].tolist() == [0xAA, 0xBB]

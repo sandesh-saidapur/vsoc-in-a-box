@@ -82,11 +82,28 @@ def export_onnx(model: IdsCNN, path: Path) -> Path:
     return path
 
 
-def onnx_predict(onnx_path: Path, X: np.ndarray) -> np.ndarray:
+EVAL_BATCH = 8192  # bounds activation memory: a full-set forward pass can exceed 16 GB
+
+
+def onnx_predict(onnx_path: Path, X: np.ndarray, batch: int = EVAL_BATCH) -> np.ndarray:
     import onnxruntime as ort
 
     sess = ort.InferenceSession(str(onnx_path), providers=["CPUExecutionProvider"])
-    return sess.run(None, {"window": X.astype(np.float32)})[0].reshape(-1)
+    out = np.empty(len(X), dtype=np.float32)
+    for s in range(0, len(X), batch):
+        chunk = np.ascontiguousarray(X[s : s + batch], dtype=np.float32)
+        out[s : s + batch] = sess.run(None, {"window": chunk})[0].reshape(-1)
+    return out
+
+
+def torch_predict(model: IdsCNN, X: np.ndarray, batch: int = EVAL_BATCH) -> np.ndarray:
+    model.eval()
+    out = np.empty(len(X), dtype=np.float32)
+    with torch.no_grad():
+        for s in range(0, len(X), batch):
+            xb = torch.from_numpy(np.ascontiguousarray(X[s : s + batch], dtype=np.float32))
+            out[s : s + batch] = torch.sigmoid(model(xb)).numpy()
+    return out
 
 
 def build_splits(data_dir: Path, train_frac: float = 0.7):
@@ -142,23 +159,23 @@ def train(
     return model
 
 
-def evaluate(model: IdsCNN, X: np.ndarray, y: np.ndarray, onnx_path: Path | None) -> dict[str, float]:
-    model.eval()
-    with torch.no_grad():
-        prob = torch.sigmoid(model(torch.from_numpy(X))).numpy()
-    if onnx_path is not None and len(X):
-        onnx_prob = onnx_predict(onnx_path, X)
-        # Parity check: the ONNX graph must agree with PyTorch on the same inputs.
-        max_diff = float(np.abs(prob - onnx_prob).max())
-    else:
-        max_diff = float("nan")
+def classify_metrics(prob: np.ndarray, y: np.ndarray) -> dict[str, float]:
     pred = (prob >= 0.5).astype(int)
     return {
         "precision": float(precision_score(y, pred, zero_division=0)),
         "recall": float(recall_score(y, pred, zero_division=0)),
         "f1": float(f1_score(y, pred, zero_division=0)),
-        "onnx_max_abs_diff": max_diff,
     }
+
+
+def evaluate(model: IdsCNN, X: np.ndarray, y: np.ndarray, onnx_path: Path) -> tuple[dict[str, float], np.ndarray]:
+    """Metrics for one test set, plus the PyTorch probabilities (kept for pooling)."""
+    prob = torch_predict(model, X)
+    onnx_prob = onnx_predict(onnx_path, X)
+    # Parity check: the ONNX graph must agree with PyTorch on the same inputs.
+    metrics = classify_metrics(prob, y)
+    metrics["onnx_max_abs_diff"] = float(np.abs(prob - onnx_prob).max()) if len(X) else float("nan")
+    return metrics, prob
 
 
 def main() -> None:
@@ -199,17 +216,20 @@ def main() -> None:
         example = np.zeros((1, SEQ_WINDOW, N_SEQ_FEATURES), dtype=np.float32)
         mlflow.pytorch.log_model(model, name="model", input_example=example)
 
-        all_X = np.concatenate([X for X, _ in tests.values()])
-        all_y = np.concatenate([y for _, y in tests.values()])
-        overall = evaluate(model, all_X, all_y, onnx_path)
-        mlflow.log_metrics({f"all_{k}": v for k, v in overall.items() if not np.isnan(v)})
-
-        per_attack = {}
+        # Evaluate one attack type at a time; pool only the small probability/label vectors.
+        per_attack, probs, labels, max_diff = {}, [], [], 0.0
         for attack, (X, y) in tests.items():
-            m = evaluate(model, X, y, onnx_path)
+            m, prob = evaluate(model, X, y, onnx_path)
             per_attack[attack] = m
+            probs.append(prob)
+            labels.append(y)
+            max_diff = max(max_diff, m["onnx_max_abs_diff"])
             mlflow.log_metrics({f"{attack}_{k}": v for k, v in m.items() if not np.isnan(v)})
             print(f"{attack:>14}  P={m['precision']:.4f}  R={m['recall']:.4f}  F1={m['f1']:.4f}")
+            del X
+        overall = classify_metrics(np.concatenate(probs), np.concatenate(labels))
+        overall["onnx_max_abs_diff"] = max_diff
+        mlflow.log_metrics({f"all_{k}": v for k, v in overall.items()})
 
         report = {"overall": overall, "per_attack": per_attack}
         report_path = args.out_dir / "cnn_metrics.json"
